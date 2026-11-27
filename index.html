@@ -67,9 +67,10 @@ label.row { display: flex; align-items: center; gap: 10px; }
 input[type=text], input[type=number], select { width: 100%; font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 10px;
   border: 1px solid #374151; background: #1f2937; color: #f9fafb; margin-top: 6px; }
 input[type=checkbox] { width: 22px; height: 22px; }
-.stepRow { display: grid; grid-template-columns: 1fr 84px 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
-.stepRow select, .stepRow input { margin-top: 0; }
-.stepRow button { background: #374151; color: #fca5a5; border-radius: 10px; height: 44px; font-size: 20px; }
+.stepRow { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; margin: 0 0 8px;
+  background: #1f2937; border-radius: 12px; padding: 8px 12px; font-size: 17px; }
+.stepRow .num { display: flex; align-items: center; gap: 6px; color: #9ca3af; }
+.stepRow input[type=number] { width: 72px; margin-top: 0; text-align: center; }
 .settingsBtns { margin-top: 30px; display: flex; flex-direction: column; align-items: center; }
   </style>
 </head>
@@ -110,9 +111,9 @@ input[type=checkbox] { width: 22px; height: 22px; }
   <!-- 设置页 -->
   <section id="settings" class="screen">
     <h1>设置</h1>
-    <h2>动作顺序</h2>
+    <h2>要做的动作（勾选，按从上到下的顺序完成）</h2>
     <div id="stepEditor"></div>
-    <button id="addStep" class="small">＋ 添加动作</button>
+    <p id="editorMsg" class="muted small" style="text-align:left"></p>
 
     <h2>快捷指令</h2>
     <label>完成后运行的快捷指令名称
@@ -146,6 +147,8 @@ const MODEL_URL_GOOGLE = 'https://storage.googleapis.com/mediapipe-models/pose_l
 
 const EXERCISES = {
   clap: { name: '举手过头拍手', unit: '个', defaultTarget: 10, needFullBody: false },
+  twist: { name: '站姿转体', unit: '个', defaultTarget: 10, needFullBody: false },
+  neck: { name: '抱颈抬头低头', unit: '个', defaultTarget: 10, needFullBody: false },
   squat: { name: '深蹲', unit: '个', defaultTarget: 10, needFullBody: true },
   jack: { name: '开合跳', unit: '个', defaultTarget: 10, needFullBody: true },
   highknee: { name: '高抬腿', unit: '下', defaultTarget: 20, needFullBody: false },
@@ -153,7 +156,7 @@ const EXERCISES = {
 };
 
 const L = {
-  nose: 0, lShoulder: 11, rShoulder: 12, lElbow: 13, rElbow: 14,
+  nose: 0, lEar: 7, rEar: 8, lShoulder: 11, rShoulder: 12, lElbow: 13, rElbow: 14,
   lWrist: 15, rWrist: 16, lHip: 23, rHip: 24, lKnee: 25, rKnee: 26,
   lAnkle: 27, rAnkle: 28,
 };
@@ -289,6 +292,95 @@ class ClapDetector {
   }
 }
 
+// ---------- 站姿转体 ----------
+// 腿不动，上半身向左转、再向右转（顺序不限），左右各转到位一次算 1 个，每次转完要先回正。
+// 转动幅度：肩宽相对髋宽变窄的程度（正面镜头下最稳）+ 3D 关键点里肩线相对髋线的转角，取较大的。
+// 方向：优先看双手偏到身体哪一侧，否则看 3D 肩线转向。
+class TwistDetector {
+  constructor(target) {
+    this.target = target; this.count = 0; this.armed = true; this.done = new Set();
+    this.base = null; this.mag = new Smoother(0.5);
+  }
+  update(lm, world) {
+    if (!vis(lm, L.lShoulder, L.rShoulder, L.lHip, L.rHip)) return this.result('请让肩膀和腰都进入画面');
+    const shW = Math.abs(lm[L.lShoulder].x - lm[L.rShoulder].x);
+    const hipW = Math.abs(lm[L.lHip].x - lm[L.rHip].x) || 1e-3;
+    const r = shW / hipW;
+    this.base = this.base == null ? r : Math.max(r, this.base * 0.998);
+    const ang2d = (Math.acos(Math.max(0, Math.min(1, r / this.base))) * 180) / Math.PI;
+
+    let wt = 0;
+    const w = world && world.length ? world : null;
+    if (w) {
+      const a = (p, q) => Math.atan2((w[p].z ?? 0) - (w[q].z ?? 0), w[p].x - w[q].x);
+      wt = ((a(L.lShoulder, L.rShoulder) - a(L.lHip, L.rHip)) * 180) / Math.PI;
+      while (wt > 180) wt -= 360; while (wt < -180) wt += 360;
+    }
+    const mag = this.mag.push(Math.max(ang2d, Math.abs(wt)));
+
+    let dir = Math.sign(wt);
+    if (vis(lm, L.lWrist, L.rWrist)) {
+      const hipX = (lm[L.lHip].x + lm[L.rHip].x) / 2;
+      const off = (lm[L.lWrist].x + lm[L.rWrist].x) / 2 - hipX;
+      if (Math.abs(off) > 0.5 * hipW) dir = Math.sign(off);
+    }
+
+    let rep = false;
+    if (mag < 18) this.armed = true;
+    else if (this.armed && mag > 35 && dir !== 0) {
+      this.armed = false;
+      this.done.add(dir);
+      if (this.done.size === 2) { this.count++; this.done.clear(); rep = true; }
+    }
+    const hint = rep ? '很好！' : !this.armed ? '转回正面' : this.done.size ? '再转向另一边' : '双手抬起，腿不动，上身转向一边';
+    return this.result(hint, rep);
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
+// ---------- 抱颈抬头低头 ----------
+// 双手扶住后脖颈（两个手肘抬起到肩膀附近），抬头一次、低头一次算 1 个。
+// 用"鼻子相对耳朵的高度"判断抬头/低头，基准取开始时平视的姿势。
+class NeckDetector {
+  constructor(target) {
+    this.target = target; this.count = 0; this.samples = []; this.base = null;
+    this.seen = new Set(); this.pos = 'mid'; this.d = new Smoother(0.5);
+  }
+  update(lm) {
+    if (!vis(lm, L.lShoulder, L.rShoulder, L.lElbow, L.rElbow)) return this.result('请让头、肩膀和手肘都进入画面');
+    const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
+    const handsOk = lm[L.lElbow].y < lm[L.lShoulder].y + 0.25 * shW && lm[L.rElbow].y < lm[L.rShoulder].y + 0.25 * shW;
+    if (!handsOk) return this.result('双手扶住后脖颈，手肘抬起');
+    const ears = [L.lEar, L.rEar].filter((i) => vis(lm, i));
+    if (!ears.length || !lm[L.nose]) return this.result('请让脸进入画面');
+    const earY = ears.reduce((a, i) => a + lm[i].y, 0) / ears.length;
+    const d = this.d.push((lm[L.nose].y - earY) / shW);
+
+    if (this.base == null) {
+      this.samples.push(d);
+      if (this.samples.length < 15) return this.result('先平视前方，别动…');
+      this.samples.sort((a, b) => a - b);
+      this.base = this.samples[7];
+    }
+    let pos = 'mid';
+    if (d < this.base - 0.12) pos = 'up';
+    else if (d > this.base + 0.15) pos = 'down';
+    let rep = false;
+    if (pos !== 'mid' && pos !== this.pos) {
+      this.seen.add(pos);
+      if (this.seen.size === 2) { this.count++; this.seen.clear(); rep = true; }
+    }
+    if (pos !== 'mid' || d > this.base - 0.05 && d < this.base + 0.07) this.pos = pos;
+    const hint = rep ? '很好！' : this.seen.has('up') ? '慢慢低头' : this.seen.has('down') ? '慢慢抬头' : '抬头看天花板，再低头';
+    return this.result(hint, rep);
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
 // ---------- 双手举过头顶保持 ----------
 class ArmsUpDetector {
   constructor(seconds) { this.target = seconds; this.held = 0; this.lastT = null; this.lostSince = null; this.lastWhole = 0; }
@@ -314,6 +406,8 @@ class ArmsUpDetector {
 function makeDetector(type, target) {
   switch (type) {
     case 'clap': return new ClapDetector(target);
+    case 'twist': return new TwistDetector(target);
+    case 'neck': return new NeckDetector(target);
     case 'squat': return new SquatDetector(target);
     case 'jack': return new JackDetector(target);
     case 'highknee': return new HighKneeDetector(target);
@@ -333,6 +427,7 @@ const DEFAULTS = {
   showSkeleton: true,
 };
 const KEY = 'wakeAlarmSettings.v2';
+const alertBox = (t) => { const m = document.getElementById('editorMsg'); m.textContent = t; m.style.color = '#fca5a5'; };
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
   catch { return { ...DEFAULTS }; }
@@ -355,20 +450,26 @@ function renderPlan() {
 }
 
 // ---------------- 设置页 ----------------
+let picks = {};
 function renderEditor() {
-  const opts = Object.entries(EXERCISES).map(([k, e]) => `<option value="${k}">${e.name}（${e.unit}）</option>`).join('');
+  // 所有动作都列出来，勾选要做的、填次数；按列表顺序依次完成
+  picks = {};
+  for (const [k, e] of Object.entries(EXERCISES)) {
+    const cur = settings.steps.find((x) => x.type === k);
+    picks[k] = { on: !!cur, target: cur ? cur.target : (settings.targets?.[k] ?? e.defaultTarget) };
+  }
   $('stepEditor').innerHTML = '';
-  settings.steps.forEach((s, i) => {
-    const row = document.createElement('div');
+  for (const [k, e] of Object.entries(EXERCISES)) {
+    const row = document.createElement('label');
     row.className = 'stepRow';
-    row.innerHTML = `<select>${opts}</select><input type="number" min="1" max="200" inputmode="numeric"><button aria-label="删除">×</button>`;
-    const [sel, num, del] = row.children;
-    sel.value = s.type; num.value = s.target;
-    sel.onchange = () => { s.type = sel.value; };
-    num.onchange = () => { s.target = Math.max(1, Math.min(200, parseInt(num.value, 10) || 1)); num.value = s.target; };
-    del.onclick = () => { if (settings.steps.length > 1) { settings.steps.splice(i, 1); renderEditor(); } };
+    row.innerHTML = `<input type="checkbox"><span>${e.name}</span><span class="num"><input type="number" min="1" max="200" inputmode="numeric"> ${e.unit}</span>`;
+    const cb = row.querySelector('input[type=checkbox]');
+    const num = row.querySelector('input[type=number]');
+    cb.checked = picks[k].on; num.value = picks[k].target;
+    cb.onchange = () => { picks[k].on = cb.checked; };
+    num.onchange = () => { picks[k].target = Math.max(1, Math.min(200, parseInt(num.value, 10) || 1)); num.value = picks[k].target; };
     $('stepEditor').appendChild(row);
-  });
+  }
   $('shortcutName').value = settings.shortcutName;
   $('autoRun').checked = settings.autoRun;
   $('beep').checked = settings.beep;
@@ -381,9 +482,12 @@ $('settingsBtn').onclick = () => {
   settings.steps = settings.steps.map((s) => ({ ...s }));
   renderEditor(); show('settings');
 };
-$('addStep').onclick = () => { settings.steps.push({ type: 'clap', target: 10 }); renderEditor(); };
 $('shortcutName').oninput = () => { settings.shortcutName = $('shortcutName').value.trim() || DEFAULTS.shortcutName; $('testShortcut').href = shortcutURL(); };
 $('saveSettings').onclick = () => {
+  const chosen = Object.keys(EXERCISES).filter((k) => picks[k].on);
+  if (!chosen.length) { alertBox('至少勾选一个动作'); return; }
+  settings.steps = chosen.map((k) => ({ type: k, target: picks[k].target }));
+  settings.targets = Object.fromEntries(Object.entries(picks).map(([k, v]) => [k, v.target]));
   settings.autoRun = $('autoRun').checked;
   settings.beep = $('beep').checked;
   settings.showSkeleton = $('showSkeleton').checked;
