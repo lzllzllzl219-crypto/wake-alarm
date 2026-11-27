@@ -73,6 +73,8 @@ input[type=text], input[type=number], select { width: 100%; font: inherit; font-
 input[type=checkbox] { width: 22px; height: 22px; }
 .stepRow { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; margin: 0 0 8px;
   background: #1f2937; border-radius: 12px; padding: 8px 12px; font-size: 17px; }
+.stepRow .sens { grid-column: 2 / 4; display: flex; align-items: center; gap: 8px; color: #9ca3af; font-size: 15px; }
+.stepRow .sens select { width: auto; margin-top: 0; padding: 6px 8px; font-size: 15px; }
 .stepRow .num { display: flex; align-items: center; gap: 6px; color: #9ca3af; }
 .stepRow input[type=number] { width: 72px; margin-top: 0; text-align: center; }
 .settingsBtns { margin-top: 30px; display: flex; flex-direction: column; align-items: center; }
@@ -193,7 +195,7 @@ const UPPER_OUT = '请让头、肩膀和双手进入画面';
 // 主判据：3D 膝关节角度（worldLandmarks，对正面/侧面都比较稳）。
 // 辅助判据：髋到膝的竖直距离 / 躯干长度，相对于站立时基线的比例。
 class SquatDetector {
-  constructor(target) {
+  constructor(target) { this.k = K;
     this.target = target; this.count = 0; this.state = 'up';
     this.angle = new Smoother(0.5); this.depth = new Smoother(0.5); this.base = null;
   }
@@ -217,7 +219,7 @@ class SquatDetector {
     // 站直时更新基线（慢慢跟随）
     if (ang > 160) this.base = this.base == null ? d : this.base * 0.95 + d * 0.05;
 
-    const deep = ang < 105 || (this.base != null && d < this.base * 0.45);
+    const deep = ang < 180 - 75 * this.k || (this.base != null && d < this.base * Math.max(0.15, 1 - 0.55 * this.k));
     const standing = ang > 150 && (this.base == null || d > this.base * 0.75);
 
     if (this.state === 'up' && deep) this.state = 'down';
@@ -234,7 +236,7 @@ class SquatDetector {
 // "合上"：双手腕低于肩 + 双脚并拢（脚踝间距 < 0.9 倍肩宽）
 // 合 → 开 → 合 计 1 个
 class JackDetector {
-  constructor(target) { this.target = target; this.count = 0; this.state = 'closed'; this.seenOpen = false; }
+  constructor(target) { this.k = K; this.target = target; this.count = 0; this.state = 'closed'; this.seenOpen = false; }
   update(lm) {
     if (!vis(lm, L.lShoulder, L.rShoulder, L.lWrist, L.rWrist, L.lAnkle, L.rAnkle)) return this.result(OUT_OF_FRAME);
     const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
@@ -242,7 +244,7 @@ class JackDetector {
     const shY = (lm[L.lShoulder].y + lm[L.rShoulder].y) / 2;
     const handsUp = lm[L.lWrist].y < shY && lm[L.rWrist].y < shY;
     const handsDown = lm[L.lWrist].y > shY + 0.3 * shW && lm[L.rWrist].y > shY + 0.3 * shW;
-    const open = handsUp && feet > 1.1;
+    const open = handsUp && feet > 1.1 * this.k;
     const closed = handsDown && feet < 0.9;
 
     if (this.state === 'closed' && open) this.state = 'open';
@@ -257,14 +259,14 @@ class JackDetector {
 // ---------- 高抬腿 ----------
 // 膝盖抬到髋部附近（膝 y < 髋 y + 0.25 躯干长）算一次，左右交替各算一下。
 class HighKneeDetector {
-  constructor(target) { this.target = target; this.count = 0; this.up = { l: false, r: false }; this.last = null; }
+  constructor(target) { this.k = K; this.target = target; this.count = 0; this.up = { l: false, r: false }; this.last = null; }
   update(lm) {
     if (!vis(lm, L.lShoulder, L.rShoulder, L.lHip, L.rHip, L.lKnee, L.rKnee)) return this.result('请让肩膀到膝盖都进入画面');
     const torso = dist(mid(lm[L.lShoulder], lm[L.rShoulder]), mid(lm[L.lHip], lm[L.rHip])) || 1e-3;
     let rep = false;
     for (const [side, hip, knee] of [['l', L.lHip, L.lKnee], ['r', L.rHip, L.rKnee]]) {
       const lift = (lm[hip].y - lm[knee].y) / torso; // 站立约 -0.9，抬平约 0
-      if (!this.up[side] && lift > -0.25) {
+      if (!this.up[side] && lift > -0.25 / this.k) {
         this.up[side] = true;
         if (this.last !== side) { this.count++; this.last = side; rep = true; }
       } else if (this.up[side] && lift < -0.6) this.up[side] = false;
@@ -279,13 +281,13 @@ class HighKneeDetector {
 // ---------- 举手过头拍手 ----------
 // 放下（双手腕低于肩）→ 举过头顶并拍手（双手腕高于鼻子且靠在一起）→ 放下，计 1 个
 class ClapDetector {
-  constructor(target) { this.target = target; this.count = 0; this.state = 'down'; }
+  constructor(target) { this.k = K; this.target = target; this.count = 0; this.state = 'down'; }
   update(lm) {
     if (!vis(lm, L.nose, L.lShoulder, L.rShoulder, L.lWrist, L.rWrist)) return this.result(UPPER_OUT);
     const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
     const shY = (lm[L.lShoulder].y + lm[L.rShoulder].y) / 2;
     const up = lm[L.lWrist].y < lm[L.nose].y && lm[L.rWrist].y < lm[L.nose].y;
-    const together = dist(lm[L.lWrist], lm[L.rWrist]) < 0.6 * shW;
+    const together = dist(lm[L.lWrist], lm[L.rWrist]) < (0.6 / this.k) * shW;
     const down = lm[L.lWrist].y > shY && lm[L.rWrist].y > shY;
     if (this.state === 'down' && up && together) this.state = 'clapped';
     else if (this.state === 'clapped' && down) { this.state = 'down'; this.count++; return this.result('很好！', true); }
@@ -303,7 +305,7 @@ class ClapDetector {
 // 辅助依据：肩宽相对最近几秒"正面肩宽"变窄，方向看鼻子偏向哪边（手看不到时用）。
 // 偏移都用"正面肩宽"归一化，离镜头远近不影响。
 class TwistDetector {
-  constructor(target) {
+  constructor(target) { this.k = K;
     this.target = target; this.count = 0; this.side = 0; this.lastSide = 0; this.seen = new Set();
     this.widths = []; this.off = new Smoother(0.5);
   }
@@ -328,9 +330,10 @@ class TwistDetector {
     const off = this.off.push(raw);
 
     // 带回差：超过 0.3 判定转到一边，回到 0.15 以内判定回正
-    if (this.side === 0 && Math.abs(off) > 0.3) this.side = Math.sign(off);
-    else if (this.side !== 0 && Math.abs(off) < 0.15) this.side = 0;
-    else if (this.side !== 0 && Math.sign(off) !== this.side && Math.abs(off) > 0.3) this.side = Math.sign(off);
+    const IN = 0.4 * this.k, OUT = 0.2 * this.k;
+    if (this.side === 0 && Math.abs(off) > IN) this.side = Math.sign(off);
+    else if (this.side !== 0 && Math.abs(off) < OUT) this.side = 0;
+    else if (this.side !== 0 && Math.sign(off) !== this.side && Math.abs(off) > IN) this.side = Math.sign(off);
 
     let rep = false;
     if (this.side !== 0 && this.side !== this.lastSide) {
@@ -356,7 +359,7 @@ class TwistDetector {
 // 双手扶住后脖颈（不强制检查手），抬头到位一次、低头到位一次算 1 个。
 // 依据："鼻子相对耳朵的高度"，用两耳间距归一化；基准是最近几秒的中位数，会自动适应你的站姿。
 class NeckDetector {
-  constructor(target) {
+  constructor(target) { this.k = K;
     this.target = target; this.count = 0; this.hist = []; this.pos = 0; this.lastPos = 0;
     this.seen = new Set(); this.d = new Smoother(0.5);
   }
@@ -376,7 +379,7 @@ class NeckDetector {
     if (this.hist.length < 10) return this.result('先平视前方…', false, 0);
     const sorted = [...this.hist].sort((a, b) => a - b);
     const med = sorted[sorted.length >> 1];
-    const T = 0.15, back = 0.07;
+    const T = 0.25 * this.k, back = 0.1 * this.k;
     if (this.pos === 0) { if (d < med - T) this.pos = -1; else if (d > med + T) this.pos = 1; }
     else if (this.pos === -1) { if (d > med + T) this.pos = 1; else if (d > med - back) this.pos = 0; }
     else { if (d < med - T) this.pos = -1; else if (d < med + back) this.pos = 0; }
@@ -418,7 +421,11 @@ class ArmsUpDetector {
   }
 }
 
-function makeDetector(type, target) {
+// 灵敏度：low = 动作要做得更到位，high = 小幅度也算
+const SENS = { low: 1.35, mid: 1, high: 0.75 };
+let K = 1;
+function makeDetector(type, target, sens = 'mid') {
+  K = SENS[sens] ?? 1;
   switch (type) {
     case 'clap': return new ClapDetector(target);
     case 'twist': return new TwistDetector(target);
@@ -471,14 +478,18 @@ function renderEditor() {
   picks = {};
   for (const [k, e] of Object.entries(EXERCISES)) {
     const cur = settings.steps.find((x) => x.type === k);
-    picks[k] = { on: !!cur, target: cur ? cur.target : (settings.targets?.[k] ?? e.defaultTarget) };
+    picks[k] = { on: !!cur, target: cur ? cur.target : (settings.targets?.[k] ?? e.defaultTarget), sens: settings.sens?.[k] ?? 'mid' };
   }
   $('stepEditor').innerHTML = '';
   for (const [k, e] of Object.entries(EXERCISES)) {
-    const row = document.createElement('label');
+    const row = document.createElement('div');
     row.className = 'stepRow';
-    row.innerHTML = `<input type="checkbox"><span>${e.name}</span><span class="num"><input type="number" min="1" max="200" inputmode="numeric"> ${e.unit}</span>`;
+    row.innerHTML = `<input type="checkbox"><span>${e.name}</span><span class="num"><input type="number" min="1" max="200" inputmode="numeric"> ${e.unit}</span>` +
+      (k === 'armsup' ? '' : `<span></span><span class="sens">灵敏度 <select><option value="low">低（要做到位）</option><option value="mid">中</option><option value="high">高（幅度小也算）</option></select></span>`);
+    const sel = row.querySelector('select');
+    if (sel) { sel.value = picks[k].sens; sel.onchange = () => { picks[k].sens = sel.value; }; }
     const cb = row.querySelector('input[type=checkbox]');
+    row.children[1].onclick = () => { cb.checked = !cb.checked; cb.onchange(); };
     const num = row.querySelector('input[type=number]');
     cb.checked = picks[k].on; num.value = picks[k].target;
     cb.onchange = () => { picks[k].on = cb.checked; };
@@ -501,7 +512,8 @@ $('shortcutName').oninput = () => { settings.shortcutName = $('shortcutName').va
 $('saveSettings').onclick = () => {
   const chosen = Object.keys(EXERCISES).filter((k) => picks[k].on);
   if (!chosen.length) { alertBox('至少勾选一个动作'); return; }
-  settings.steps = chosen.map((k) => ({ type: k, target: picks[k].target }));
+  settings.steps = chosen.map((k) => ({ type: k, target: picks[k].target, sens: picks[k].sens }));
+  settings.sens = Object.fromEntries(Object.entries(picks).map(([k, v]) => [k, v.sens]));
   settings.targets = Object.fromEntries(Object.entries(picks).map(([k, v]) => [k, v.target]));
   settings.autoRun = $('autoRun').checked;
   settings.beep = $('beep').checked;
@@ -569,7 +581,7 @@ function renderSteps() {
 function startStep(i) {
   stepIdx = i;
   const s = settings.steps[i];
-  detector = makeDetector(s.type, s.target);
+  detector = makeDetector(s.type, s.target, s.sens);
   $('stepName').textContent = `第 ${i + 1} 步：${EXERCISES[s.type].name}`;
   $('counter').textContent = `0 / ${s.target}`;
   $('hint').textContent = '准备…';
