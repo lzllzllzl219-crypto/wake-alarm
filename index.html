@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>起床动作闹钟</title>
+  <meta name="theme-color" content="#111827">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="起床闹钟">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: #111827; color: #f9fafb;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+body { overscroll-behavior: none; }
+
+.screen { display: none; min-height: 100%; padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+.screen.active { display: flex; flex-direction: column; align-items: center; }
+#settings.active { align-items: stretch; }
+
+h1 { font-size: 28px; margin: 24px 0 8px; text-align: center; }
+h2 { font-size: 17px; margin: 28px 0 10px; color: #9ca3af; font-weight: 600; }
+.sub { color: #d1d5db; text-align: center; line-height: 1.6; margin: 0 0 20px; }
+.muted { color: #9ca3af; text-align: center; }
+.small { font-size: 14px; }
+
+.plan { list-style: none; padding: 0; margin: 12px 0 32px; width: 100%; max-width: 360px; }
+.plan li { background: #1f2937; border-radius: 14px; padding: 16px 18px; margin-bottom: 10px; font-size: 19px;
+  display: flex; justify-content: space-between; }
+.plan li span:last-child { color: #fbbf24; font-weight: 700; }
+
+button, .btn { font: inherit; border: none; cursor: pointer; text-decoration: none; text-align: center; }
+.big { background: #f59e0b; color: #111827; font-size: 22px; font-weight: 700; padding: 18px 0; width: 100%;
+  max-width: 360px; border-radius: 16px; display: block; }
+.big:disabled { opacity: .5; }
+.small.btn, button.small { background: #374151; color: #f9fafb; padding: 10px 14px; border-radius: 10px; display: inline-block; margin-top: 8px; }
+.link { background: none; color: #9ca3af; margin-top: 18px; font-size: 16px; text-decoration: underline; }
+
+/* 运动页 */
+#workout { padding: 0; }
+#workout.active { display: block; }
+.stage { position: fixed; inset: 0; background: #000; overflow: hidden; }
+#video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.hud { position: absolute; left: 0; right: 0; top: 0; padding: calc(env(safe-area-inset-top) + 14px) 16px 18px;
+  background: linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); text-align: center; }
+.stepName { font-size: 22px; font-weight: 700; }
+.counter { font-size: 64px; font-weight: 800; color: #fbbf24; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.counter.pop { animation: pop .25s ease-out; }
+@keyframes pop { from { transform: scale(1.25); } to { transform: scale(1); } }
+.hint { font-size: 18px; min-height: 1.4em; }
+.steps { position: absolute; left: 0; right: 0; bottom: 0; display: flex; gap: 6px; justify-content: center;
+  padding: 14px 12px calc(env(safe-area-inset-bottom) + 14px); background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.7)); }
+.steps div { background: rgba(255,255,255,.15); border-radius: 999px; padding: 6px 12px; font-size: 14px; }
+.steps div.cur { background: #f59e0b; color: #111827; font-weight: 700; }
+.steps div.ok { background: #10b981; color: #052e16; }
+
+/* 完成页 */
+#done { justify-content: center; }
+.doneIcon { width: 110px; height: 110px; border-radius: 50%; background: #10b981; color: #fff; font-size: 70px;
+  display: flex; align-items: center; justify-content: center; margin-top: 60px; }
+
+/* 设置页 */
+label { display: block; margin: 10px 0; color: #e5e7eb; }
+label.row { display: flex; align-items: center; gap: 10px; }
+input[type=text], input[type=number], select { width: 100%; font: inherit; font-size: 17px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid #374151; background: #1f2937; color: #f9fafb; margin-top: 6px; }
+input[type=checkbox] { width: 22px; height: 22px; }
+.stepRow { display: grid; grid-template-columns: 1fr 84px 40px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.stepRow select, .stepRow input { margin-top: 0; }
+.stepRow button { background: #374151; color: #fca5a5; border-radius: 10px; height: 44px; font-size: 20px; }
+.settingsBtns { margin-top: 30px; display: flex; flex-direction: column; align-items: center; }
+  </style>
+</head>
+<body>
+  <!-- 首页 -->
+  <section id="home" class="screen active">
+    <h1>起床动作闹钟</h1>
+    <p class="sub">做完下面这套动作，才能关掉剩下的闹钟</p>
+    <ol id="planList" class="plan"></ol>
+    <button id="startBtn" class="big">开始</button>
+    <p id="loadStatus" class="muted"></p>
+    <button id="settingsBtn" class="link">设置</button>
+  </section>
+
+  <!-- 运动页 -->
+  <section id="workout" class="screen">
+    <div class="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+      <div class="hud">
+        <div id="stepName" class="stepName"></div>
+        <div id="counter" class="counter">0 / 10</div>
+        <div id="hint" class="hint"></div>
+      </div>
+      <div id="steps" class="steps"></div>
+    </div>
+  </section>
+
+  <!-- 完成页 -->
+  <section id="done" class="screen">
+    <div class="doneIcon">✓</div>
+    <h1>起床成功！</h1>
+    <p class="sub">正在打开快捷指令关闭剩余闹钟…<br>如果弹出“在快捷指令中打开？”，点“打开”。</p>
+    <a id="runShortcut" class="big btn" href="#">关闭剩余闹钟</a>
+    <button id="backHome" class="link">返回首页</button>
+  </section>
+
+  <!-- 设置页 -->
+  <section id="settings" class="screen">
+    <h1>设置</h1>
+    <h2>动作顺序</h2>
+    <div id="stepEditor"></div>
+    <button id="addStep" class="small">＋ 添加动作</button>
+
+    <h2>快捷指令</h2>
+    <label>完成后运行的快捷指令名称
+      <input id="shortcutName" type="text" autocomplete="off">
+    </label>
+    <label class="row"><input id="autoRun" type="checkbox"> 完成后自动运行（不用再点按钮）</label>
+    <a id="testShortcut" class="small btn" href="#">测试运行这个快捷指令</a>
+
+    <h2>其他</h2>
+    <label class="row"><input id="beep" type="checkbox"> 每完成一个动作“嘀”一声</label>
+    <label class="row"><input id="showSkeleton" type="checkbox"> 显示骨架线</label>
+
+    <div class="settingsBtns">
+      <button id="saveSettings" class="big">保存</button>
+      <button id="resetSettings" class="link">恢复默认</button>
+    </div>
+    <p class="muted small">本页所有识别都在手机本地完成，摄像头画面不会上传。</p>
+  </section>
+
+  <script type="module">
+import { PoseLandmarker, FilesetResolver, DrawingUtils } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/vision_bundle.mjs';
+
+// ======== 资源地址 ========
+const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+const MODEL_URL_LOCAL = new URL('./pose_landmarker_lite.task', location.href).href;
+const MODEL_URL_GOOGLE = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+
+// ======== 动作识别 ========
+// 动作识别逻辑。输入 MediaPipe Pose 的 33 个关键点（图像坐标 0~1，y 向下）。
+// 每个检测器：update(lm, world, t) -> { done, progress, total, hint }
+
+const EXERCISES = {
+  clap: { name: '举手过头拍手', unit: '个', defaultTarget: 10, needFullBody: false },
+  squat: { name: '深蹲', unit: '个', defaultTarget: 10, needFullBody: true },
+  jack: { name: '开合跳', unit: '个', defaultTarget: 10, needFullBody: true },
+  highknee: { name: '高抬腿', unit: '下', defaultTarget: 20, needFullBody: false },
+  armsup: { name: '双手举过头顶', unit: '秒', defaultTarget: 5, needFullBody: false },
+};
+
+const L = {
+  nose: 0, lShoulder: 11, rShoulder: 12, lElbow: 13, rElbow: 14,
+  lWrist: 15, rWrist: 16, lHip: 23, rHip: 24, lKnee: 25, rKnee: 26,
+  lAnkle: 27, rAnkle: 28,
+};
+
+const VIS = 0.5;
+const vis = (lm, ...ids) => ids.every((i) => lm[i] && (lm[i].visibility ?? 1) > VIS);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: ((a.z ?? 0) + (b.z ?? 0)) / 2 });
+
+function angle3(a, b, c) {
+  // b 为顶点的夹角（度），支持 3D
+  const v1 = [a.x - b.x, a.y - b.y, (a.z ?? 0) - (b.z ?? 0)];
+  const v2 = [c.x - b.x, c.y - b.y, (c.z ?? 0) - (b.z ?? 0)];
+  const dot = v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
+  const n = Math.hypot(...v1) * Math.hypot(...v2);
+  if (!n) return 180;
+  return (Math.acos(Math.max(-1, Math.min(1, dot / n))) * 180) / Math.PI;
+}
+
+class Smoother {
+  constructor(a = 0.4) { this.a = a; this.v = null; }
+  push(x) { this.v = this.v == null ? x : this.v + this.a * (x - this.v); return this.v; }
+}
+
+const OUT_OF_FRAME = '请后退一点，让全身（含脚踝）进入画面';
+const UPPER_OUT = '请让头、肩膀和双手进入画面';
+
+// ---------- 深蹲 ----------
+// 主判据：3D 膝关节角度（worldLandmarks，对正面/侧面都比较稳）。
+// 辅助判据：髋到膝的竖直距离 / 躯干长度，相对于站立时基线的比例。
+class SquatDetector {
+  constructor(target) {
+    this.target = target; this.count = 0; this.state = 'up';
+    this.angle = new Smoother(0.5); this.depth = new Smoother(0.5); this.base = null;
+  }
+  update(lm, world) {
+    const left = vis(lm, L.lHip, L.lKnee, L.lAnkle);
+    const right = vis(lm, L.rHip, L.rKnee, L.rAnkle);
+    if (!(left || right) || !vis(lm, L.lShoulder, L.rShoulder)) return this.result(OUT_OF_FRAME);
+
+    const w = world && world.length ? world : lm;
+    const angs = [];
+    if (left) angs.push(angle3(w[L.lHip], w[L.lKnee], w[L.lAnkle]));
+    if (right) angs.push(angle3(w[L.rHip], w[L.rKnee], w[L.rAnkle]));
+    const ang = this.angle.push(angs.reduce((s, x) => s + x, 0) / angs.length);
+
+    const sh = mid(lm[L.lShoulder], lm[L.rShoulder]);
+    const hip = mid(lm[L.lHip], lm[L.rHip]);
+    const torso = dist(sh, hip) || 1e-3;
+    const kneeY = left && right ? (lm[L.lKnee].y + lm[L.rKnee].y) / 2 : lm[left ? L.lKnee : L.rKnee].y;
+    const d = this.depth.push((kneeY - hip.y) / torso);
+
+    // 站直时更新基线（慢慢跟随）
+    if (ang > 160) this.base = this.base == null ? d : this.base * 0.95 + d * 0.05;
+
+    const deep = ang < 105 || (this.base != null && d < this.base * 0.45);
+    const standing = ang > 150 && (this.base == null || d > this.base * 0.75);
+
+    if (this.state === 'up' && deep) this.state = 'down';
+    else if (this.state === 'down' && standing) { this.state = 'up'; this.count++; return this.result('很好！', true); }
+    return this.result(this.state === 'up' ? '蹲下去（大腿接近水平）' : '站起来！');
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
+// ---------- 开合跳 ----------
+// "打开"：双手腕高于肩 + 双脚分开（脚踝间距 > 1.1 倍肩宽）
+// "合上"：双手腕低于肩 + 双脚并拢（脚踝间距 < 0.9 倍肩宽）
+// 合 → 开 → 合 计 1 个
+class JackDetector {
+  constructor(target) { this.target = target; this.count = 0; this.state = 'closed'; this.seenOpen = false; }
+  update(lm) {
+    if (!vis(lm, L.lShoulder, L.rShoulder, L.lWrist, L.rWrist, L.lAnkle, L.rAnkle)) return this.result(OUT_OF_FRAME);
+    const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
+    const feet = Math.abs(lm[L.lAnkle].x - lm[L.rAnkle].x) / shW;
+    const shY = (lm[L.lShoulder].y + lm[L.rShoulder].y) / 2;
+    const handsUp = lm[L.lWrist].y < shY && lm[L.rWrist].y < shY;
+    const handsDown = lm[L.lWrist].y > shY + 0.3 * shW && lm[L.rWrist].y > shY + 0.3 * shW;
+    const open = handsUp && feet > 1.1;
+    const closed = handsDown && feet < 0.9;
+
+    if (this.state === 'closed' && open) this.state = 'open';
+    else if (this.state === 'open' && closed) { this.state = 'closed'; this.count++; return this.result('很好！', true); }
+    return this.result(this.state === 'closed' ? '跳开：手举过肩、双脚分开' : '收回：手放下、双脚并拢');
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
+// ---------- 高抬腿 ----------
+// 膝盖抬到髋部附近（膝 y < 髋 y + 0.25 躯干长）算一次，左右交替各算一下。
+class HighKneeDetector {
+  constructor(target) { this.target = target; this.count = 0; this.up = { l: false, r: false }; this.last = null; }
+  update(lm) {
+    if (!vis(lm, L.lShoulder, L.rShoulder, L.lHip, L.rHip, L.lKnee, L.rKnee)) return this.result('请让肩膀到膝盖都进入画面');
+    const torso = dist(mid(lm[L.lShoulder], lm[L.rShoulder]), mid(lm[L.lHip], lm[L.rHip])) || 1e-3;
+    let rep = false;
+    for (const [side, hip, knee] of [['l', L.lHip, L.lKnee], ['r', L.rHip, L.rKnee]]) {
+      const lift = (lm[hip].y - lm[knee].y) / torso; // 站立约 -0.9，抬平约 0
+      if (!this.up[side] && lift > -0.25) {
+        this.up[side] = true;
+        if (this.last !== side) { this.count++; this.last = side; rep = true; }
+      } else if (this.up[side] && lift < -0.6) this.up[side] = false;
+    }
+    return this.result(rep ? '好！' : '左右交替，把膝盖抬到腰的高度', rep);
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
+// ---------- 举手过头拍手 ----------
+// 放下（双手腕低于肩）→ 举过头顶并拍手（双手腕高于鼻子且靠在一起）→ 放下，计 1 个
+class ClapDetector {
+  constructor(target) { this.target = target; this.count = 0; this.state = 'down'; }
+  update(lm) {
+    if (!vis(lm, L.nose, L.lShoulder, L.rShoulder, L.lWrist, L.rWrist)) return this.result(UPPER_OUT);
+    const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
+    const shY = (lm[L.lShoulder].y + lm[L.rShoulder].y) / 2;
+    const up = lm[L.lWrist].y < lm[L.nose].y && lm[L.rWrist].y < lm[L.nose].y;
+    const together = dist(lm[L.lWrist], lm[L.rWrist]) < 0.6 * shW;
+    const down = lm[L.lWrist].y > shY && lm[L.rWrist].y > shY;
+    if (this.state === 'down' && up && together) this.state = 'clapped';
+    else if (this.state === 'clapped' && down) { this.state = 'down'; this.count++; return this.result('很好！', true); }
+    if (this.state === 'clapped') return this.result('放下双手');
+    return this.result(up ? '在头顶拍手！' : '双手举过头顶');
+  }
+  result(hint, rep = false) {
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  }
+}
+
+// ---------- 双手举过头顶保持 ----------
+class ArmsUpDetector {
+  constructor(seconds) { this.target = seconds; this.held = 0; this.lastT = null; this.lostSince = null; this.lastWhole = 0; }
+  update(lm, _world, t) {
+    const dt = this.lastT == null ? 0 : Math.min(0.2, (t - this.lastT) / 1000);
+    this.lastT = t;
+    const ok = vis(lm, L.nose, L.lWrist, L.rWrist, L.lElbow, L.rElbow) &&
+      lm[L.lWrist].y < lm[L.nose].y && lm[L.rWrist].y < lm[L.nose].y &&
+      lm[L.lElbow].y < lm[L.lShoulder].y && lm[L.rElbow].y < lm[L.rShoulder].y;
+    if (ok) { this.held += dt; this.lostSince = null; }
+    else if (this.held > 0) {
+      // 允许 0.4 秒的识别抖动，超过就从头计时
+      if (this.lostSince == null) this.lostSince = t;
+      else if (t - this.lostSince > 400) this.held = 0;
+    }
+    const whole = Math.floor(this.held);
+    const rep = whole > this.lastWhole; this.lastWhole = whole;
+    const hint = !vis(lm, L.nose, L.lWrist, L.rWrist) ? UPPER_OUT : ok ? '保持住！' : '双手伸直举过头顶';
+    return { done: this.held >= this.target, progress: Math.min(this.target, whole), total: this.target, hint, rep };
+  }
+}
+
+function makeDetector(type, target) {
+  switch (type) {
+    case 'clap': return new ClapDetector(target);
+    case 'squat': return new SquatDetector(target);
+    case 'jack': return new JackDetector(target);
+    case 'highknee': return new HighKneeDetector(target);
+    case 'armsup': return new ArmsUpDetector(target);
+    default: throw new Error('未知动作 ' + type);
+  }
+}
+
+// ---------------- 设置 ----------------
+const DEFAULTS = {
+  steps: [
+    { type: 'clap', target: 10 },
+  ],
+  shortcutName: '关闭起床闹钟',
+  autoRun: true,
+  beep: true,
+  showSkeleton: true,
+};
+const KEY = 'wakeAlarmSettings.v2';
+function loadSettings() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
+  catch { return { ...DEFAULTS }; }
+}
+let settings = loadSettings();
+const saveSettings = () => localStorage.setItem(KEY, JSON.stringify(settings));
+
+const $ = (id) => document.getElementById(id);
+const shortcutURL = () => 'shortcuts://run-shortcut?name=' + encodeURIComponent(settings.shortcutName);
+
+function show(id) {
+  document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === id));
+}
+
+function renderPlan() {
+  $('planList').innerHTML = settings.steps.map((s) => {
+    const e = EXERCISES[s.type];
+    return `<li><span>${e.name}</span><span>${s.target} ${e.unit}</span></li>`;
+  }).join('');
+}
+
+// ---------------- 设置页 ----------------
+function renderEditor() {
+  const opts = Object.entries(EXERCISES).map(([k, e]) => `<option value="${k}">${e.name}（${e.unit}）</option>`).join('');
+  $('stepEditor').innerHTML = '';
+  settings.steps.forEach((s, i) => {
+    const row = document.createElement('div');
+    row.className = 'stepRow';
+    row.innerHTML = `<select>${opts}</select><input type="number" min="1" max="200" inputmode="numeric"><button aria-label="删除">×</button>`;
+    const [sel, num, del] = row.children;
+    sel.value = s.type; num.value = s.target;
+    sel.onchange = () => { s.type = sel.value; };
+    num.onchange = () => { s.target = Math.max(1, Math.min(200, parseInt(num.value, 10) || 1)); num.value = s.target; };
+    del.onclick = () => { if (settings.steps.length > 1) { settings.steps.splice(i, 1); renderEditor(); } };
+    $('stepEditor').appendChild(row);
+  });
+  $('shortcutName').value = settings.shortcutName;
+  $('autoRun').checked = settings.autoRun;
+  $('beep').checked = settings.beep;
+  $('showSkeleton').checked = settings.showSkeleton;
+  $('testShortcut').href = shortcutURL();
+}
+
+$('settingsBtn').onclick = () => {
+  settings = loadSettings();
+  settings.steps = settings.steps.map((s) => ({ ...s }));
+  renderEditor(); show('settings');
+};
+$('addStep').onclick = () => { settings.steps.push({ type: 'clap', target: 10 }); renderEditor(); };
+$('shortcutName').oninput = () => { settings.shortcutName = $('shortcutName').value.trim() || DEFAULTS.shortcutName; $('testShortcut').href = shortcutURL(); };
+$('saveSettings').onclick = () => {
+  settings.autoRun = $('autoRun').checked;
+  settings.beep = $('beep').checked;
+  settings.showSkeleton = $('showSkeleton').checked;
+  saveSettings(); renderPlan(); show('home');
+};
+$('resetSettings').onclick = () => { settings = JSON.parse(JSON.stringify(DEFAULTS)); renderEditor(); };
+$('backHome').onclick = () => { renderPlan(); show('home'); };
+
+// ---------------- 模型 ----------------
+let landmarker = null;
+let loading = null;
+function loadModel() {
+  if (loading) return loading;
+  $('loadStatus').textContent = '正在加载动作识别模型…（第一次稍慢）';
+  loading = (async () => {
+    const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
+    // 如果仓库里上传了模型文件就用自己的（国内更稳），否则用谷歌的地址
+    let modelUrl = MODEL_URL_GOOGLE;
+    try { const r = await fetch(MODEL_URL_LOCAL, { method: 'HEAD' }); if (r.ok) modelUrl = MODEL_URL_LOCAL; } catch {}
+    const opts = (delegate) => ({
+      baseOptions: { modelAssetPath: modelUrl, delegate },
+      runningMode: 'VIDEO', numPoses: 1,
+      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    });
+    try { landmarker = await PoseLandmarker.createFromOptions(fileset, opts('GPU')); }
+    catch (e) { console.warn('GPU 不可用，改用 CPU', e); landmarker = await PoseLandmarker.createFromOptions(fileset, opts('CPU')); }
+    $('loadStatus').textContent = '';
+    return landmarker;
+  })().catch((e) => {
+    loading = null;
+    $('loadStatus').textContent = '模型加载失败：' + e.message + '（检查网络后重试）';
+    throw e;
+  });
+  return loading;
+}
+
+// ---------------- 声音 / 常亮 ----------------
+let audio = null;
+function beep(freq = 880, ms = 120) {
+  if (!settings.beep || !audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = freq; o.connect(g); g.connect(audio.destination);
+  g.gain.setValueAtTime(0.3, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + ms / 1000);
+  o.start(); o.stop(audio.currentTime + ms / 1000);
+}
+let wakeLock = null;
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* 不支持就算了 */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) keepAwake(); });
+
+// ---------------- 运动流程 ----------------
+const video = $('video');
+const canvas = $('overlay');
+const ctx = canvas.getContext('2d');
+const drawer = new DrawingUtils(ctx);
+let running = false, stepIdx = 0, detector = null, lastVideoTime = -1, stream = null;
+
+function renderSteps() {
+  $('steps').innerHTML = settings.steps.map((s, i) =>
+    `<div class="${i < stepIdx ? 'ok' : i === stepIdx ? 'cur' : ''}">${EXERCISES[s.type].name}</div>`).join('');
+}
+function startStep(i) {
+  stepIdx = i;
+  const s = settings.steps[i];
+  detector = makeDetector(s.type, s.target);
+  $('stepName').textContent = `第 ${i + 1} 步：${EXERCISES[s.type].name}`;
+  $('counter').textContent = `0 / ${s.target}`;
+  $('hint').textContent = '准备…';
+  renderSteps();
+}
+
+async function startWorkout() {
+  $('startBtn').disabled = true;
+  try {
+    if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {} }
+    audio?.resume?.();
+    const modelP = loadModel();
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    await modelP;
+    show('workout');
+    keepAwake();
+    startStep(0);
+    running = true;
+    requestAnimationFrame(loop);
+  } catch (e) {
+    console.error(e);
+    $('loadStatus').textContent = e.name === 'NotAllowedError'
+      ? '没有摄像头权限：请在 设置 › Safari › 相机 中允许，或点地址栏“大小”图标 › 网站设置 › 相机 › 允许'
+      : '启动失败：' + (e.message || e);
+    stopCamera();
+  } finally {
+    $('startBtn').disabled = false;
+  }
+}
+
+function stopCamera() {
+  running = false;
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+  wakeLock?.release?.(); wakeLock = null;
+}
+
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    if (canvas.width !== video.videoWidth) { canvas.width = video.videoWidth; canvas.height = video.videoHeight; }
+    const now = performance.now();
+    const res = landmarker.detectForVideo(video, now);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const lm = res.landmarks?.[0];
+    if (!lm) {
+      $('hint').textContent = '没看到人，请站到镜头前';
+    } else {
+      if (settings.showSkeleton) {
+        drawer.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, { color: '#f59e0b', lineWidth: 4 });
+        drawer.drawLandmarks(lm, { color: '#ffffff', radius: 3 });
+      }
+      const r = detector.update(lm, res.worldLandmarks?.[0], now);
+      $('hint').textContent = r.hint;
+      const txt = `${r.progress} / ${r.total}`;
+      if ($('counter').textContent !== txt) {
+        $('counter').textContent = txt;
+        const c = $('counter'); c.classList.remove('pop'); void c.offsetWidth; c.classList.add('pop');
+      }
+      if (r.rep) beep();
+      if (r.done) {
+        beep(1320, 250);
+        if (stepIdx + 1 < settings.steps.length) startStep(stepIdx + 1);
+        else return finish();
+      }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+function finish() {
+  stopCamera();
+  localStorage.setItem('wakeAlarmLastDone', new Date().toISOString());
+  $('runShortcut').href = shortcutURL();
+  show('done');
+  if (settings.autoRun) setTimeout(() => { location.href = shortcutURL(); }, 1200);
+}
+
+$('startBtn').onclick = startWorkout;
+
+// ---------------- 初始化 ----------------
+renderPlan();
+// 从闹钟自动化打开时（网址带 ?from=alarm），提前加载模型，减少等待
+if (new URLSearchParams(location.search).has('from')) loadModel().catch(() => {});
+
+</script>
+</body>
+</html>
