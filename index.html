@@ -50,6 +50,10 @@ button, .btn { font: inherit; border: none; cursor: pointer; text-decoration: no
 .counter.pop { animation: pop .25s ease-out; }
 @keyframes pop { from { transform: scale(1.25); } to { transform: scale(1); } }
 .hint { font-size: 18px; min-height: 1.4em; }
+.meter { display: flex; justify-content: center; gap: 10px; margin-top: 8px; }
+.meter:empty { display: none; }
+.meter span { padding: 6px 14px; border-radius: 999px; background: rgba(255,255,255,.15); font-size: 17px; }
+.meter span.on { background: #f59e0b; color: #111827; font-weight: 700; }
 .steps { position: absolute; left: 0; right: 0; bottom: 0; display: flex; gap: 6px; justify-content: center;
   padding: 14px 12px calc(env(safe-area-inset-bottom) + 14px); background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,.7)); }
 .steps div { background: rgba(255,255,255,.15); border-radius: 999px; padding: 6px 12px; font-size: 14px; }
@@ -94,6 +98,7 @@ input[type=checkbox] { width: 22px; height: 22px; }
         <div id="stepName" class="stepName"></div>
         <div id="counter" class="counter">0 / 10</div>
         <div id="hint" class="hint"></div>
+        <div id="meter" class="meter"></div>
       </div>
       <div id="steps" class="steps"></div>
     </div>
@@ -293,50 +298,57 @@ class ClapDetector {
 }
 
 // ---------- 站姿转体 ----------
-// 腿不动，上半身向左转、再向右转（顺序不限），左右各转到位一次算 1 个，每次转完要先回正。
-// 转动幅度：肩宽相对髋宽变窄的程度（正面镜头下最稳）+ 3D 关键点里肩线相对髋线的转角，取较大的。
-// 方向：优先看双手偏到身体哪一侧，否则看 3D 肩线转向。
+// 腿不动，上半身转向一边、再转向另一边，左右各到位一次算 1 个。
+// 主要依据：双手中点相对髋部中点的左右偏移（双手抬在胸前时，转身会带着手明显偏向一侧）。
+// 辅助依据：肩宽相对最近几秒"正面肩宽"变窄，方向看鼻子偏向哪边（手看不到时用）。
+// 偏移都用"正面肩宽"归一化，离镜头远近不影响。
 class TwistDetector {
   constructor(target) {
-    this.target = target; this.count = 0; this.armed = true; this.done = new Set();
-    this.base = null; this.mag = new Smoother(0.5);
+    this.target = target; this.count = 0; this.side = 0; this.lastSide = 0; this.seen = new Set();
+    this.widths = []; this.off = new Smoother(0.5);
   }
-  update(lm, world) {
-    if (!vis(lm, L.lShoulder, L.rShoulder, L.lHip, L.rHip)) return this.result('请让肩膀和腰都进入画面');
+  update(lm) {
+    if (!vis(lm, L.lShoulder, L.rShoulder, L.lHip, L.rHip)) return this.result('请让肩膀和腰都进入画面', false, null);
     const shW = Math.abs(lm[L.lShoulder].x - lm[L.rShoulder].x);
-    const hipW = Math.abs(lm[L.lHip].x - lm[L.rHip].x) || 1e-3;
-    const r = shW / hipW;
-    this.base = this.base == null ? r : Math.max(r, this.base * 0.998);
-    const ang2d = (Math.acos(Math.max(0, Math.min(1, r / this.base))) * 180) / Math.PI;
+    this.widths.push(shW); if (this.widths.length > 120) this.widths.shift();
+    const sorted = [...this.widths].sort((a, b) => a - b);
+    const base = sorted[Math.floor(sorted.length * 0.85)] || shW || 1e-3; // 近 4 秒里接近最大的肩宽 = 正对镜头时
+    const hipX = (lm[L.lHip].x + lm[L.rHip].x) / 2;
+    const shX = (lm[L.lShoulder].x + lm[L.rShoulder].x) / 2;
 
-    let wt = 0;
-    const w = world && world.length ? world : null;
-    if (w) {
-      const a = (p, q) => Math.atan2((w[p].z ?? 0) - (w[q].z ?? 0), w[p].x - w[q].x);
-      wt = ((a(L.lShoulder, L.rShoulder) - a(L.lHip, L.rHip)) * 180) / Math.PI;
-      while (wt > 180) wt -= 360; while (wt < -180) wt += 360;
-    }
-    const mag = this.mag.push(Math.max(ang2d, Math.abs(wt)));
-
-    let dir = Math.sign(wt);
+    let raw;
     if (vis(lm, L.lWrist, L.rWrist)) {
-      const hipX = (lm[L.lHip].x + lm[L.rHip].x) / 2;
-      const off = (lm[L.lWrist].x + lm[L.rWrist].x) / 2 - hipX;
-      if (Math.abs(off) > 0.5 * hipW) dir = Math.sign(off);
+      raw = ((lm[L.lWrist].x + lm[L.rWrist].x) / 2 - hipX) / base;
+    } else {
+      // 没有手：用肩变窄程度 × 鼻子方向
+      const narrow = Math.max(0, 1 - shW / base);
+      const dir = Math.sign((lm[L.nose]?.x ?? shX) - shX) || Math.sign(shX - hipX);
+      raw = dir * narrow * 2;
     }
+    const off = this.off.push(raw);
+
+    // 带回差：超过 0.3 判定转到一边，回到 0.15 以内判定回正
+    if (this.side === 0 && Math.abs(off) > 0.3) this.side = Math.sign(off);
+    else if (this.side !== 0 && Math.abs(off) < 0.15) this.side = 0;
+    else if (this.side !== 0 && Math.sign(off) !== this.side && Math.abs(off) > 0.3) this.side = Math.sign(off);
 
     let rep = false;
-    if (mag < 18) this.armed = true;
-    else if (this.armed && mag > 35 && dir !== 0) {
-      this.armed = false;
-      this.done.add(dir);
-      if (this.done.size === 2) { this.count++; this.done.clear(); rep = true; }
+    if (this.side !== 0 && this.side !== this.lastSide) {
+      this.lastSide = this.side;
+      this.seen.add(this.side);
+      if (this.seen.size === 2) { this.count++; this.seen.clear(); rep = true; }
     }
-    const hint = rep ? '很好！' : !this.armed ? '转回正面' : this.done.size ? '再转向另一边' : '双手抬起，腿不动，上身转向一边';
-    return this.result(hint, rep);
+    // 镜头里的 x 增大 = 你的左边（画面是镜像显示的）
+    const hint = rep ? '很好！' : this.side ? '转向另一边' : this.lastSide ? '转向另一边' : '双手抬到胸前，腿不动，上身转向一边';
+    return this.result(hint, rep, off);
   }
-  result(hint, rep = false) {
-    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  result(hint, rep, off) {
+    let meter = '';
+    if (off != null) {
+      const s = this.side;
+      meter = `<span class="${s > 0 ? 'on' : ''}">◀ 左</span><span class="${s === 0 ? 'on' : ''}">中</span><span class="${s < 0 ? 'on' : ''}">右 ▶</span>`;
+    }
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep, meter };
   }
 }
 
@@ -558,6 +570,7 @@ function startStep(i) {
   $('stepName').textContent = `第 ${i + 1} 步：${EXERCISES[s.type].name}`;
   $('counter').textContent = `0 / ${s.target}`;
   $('hint').textContent = '准备…';
+  $('meter').innerHTML = '';
   renderSteps();
 }
 
@@ -607,6 +620,7 @@ function loop() {
     const lm = res.landmarks?.[0];
     if (!lm) {
       $('hint').textContent = '没看到人，请站到镜头前';
+      $('meter').innerHTML = '';
     } else {
       if (settings.showSkeleton) {
         drawer.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, { color: '#f59e0b', lineWidth: 4 });
@@ -614,6 +628,7 @@ function loop() {
       }
       const r = detector.update(lm, res.worldLandmarks?.[0], now);
       $('hint').textContent = r.hint;
+      $('meter').innerHTML = r.meter || '';
       const txt = `${r.progress} / ${r.total}`;
       if ($('counter').textContent !== txt) {
         $('counter').textContent = txt;
