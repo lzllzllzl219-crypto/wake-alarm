@@ -353,43 +353,46 @@ class TwistDetector {
 }
 
 // ---------- 抱颈抬头低头 ----------
-// 双手扶住后脖颈（两个手肘抬起到肩膀附近），抬头一次、低头一次算 1 个。
-// 用"鼻子相对耳朵的高度"判断抬头/低头，基准取开始时平视的姿势。
+// 双手扶住后脖颈（不强制检查手），抬头到位一次、低头到位一次算 1 个。
+// 依据："鼻子相对耳朵的高度"，用两耳间距归一化；基准是最近几秒的中位数，会自动适应你的站姿。
 class NeckDetector {
   constructor(target) {
-    this.target = target; this.count = 0; this.samples = []; this.base = null;
-    this.seen = new Set(); this.pos = 'mid'; this.d = new Smoother(0.5);
+    this.target = target; this.count = 0; this.hist = []; this.pos = 0; this.lastPos = 0;
+    this.seen = new Set(); this.d = new Smoother(0.5);
   }
   update(lm) {
-    if (!vis(lm, L.lShoulder, L.rShoulder, L.lElbow, L.rElbow)) return this.result('请让头、肩膀和手肘都进入画面');
-    const shW = dist(lm[L.lShoulder], lm[L.rShoulder]) || 1e-3;
-    const handsOk = lm[L.lElbow].y < lm[L.lShoulder].y + 0.25 * shW && lm[L.rElbow].y < lm[L.rShoulder].y + 0.25 * shW;
-    if (!handsOk) return this.result('双手扶住后脖颈，手肘抬起');
-    const ears = [L.lEar, L.rEar].filter((i) => vis(lm, i));
-    if (!ears.length || !lm[L.nose]) return this.result('请让脸进入画面');
-    const earY = ears.reduce((a, i) => a + lm[i].y, 0) / ears.length;
-    const d = this.d.push((lm[L.nose].y - earY) / shW);
+    if (!lm[L.nose] || (lm[L.nose].visibility ?? 1) < 0.3) return this.result('请让脸进入画面', false, null);
+    const ears = [L.lEar, L.rEar].filter((i) => lm[i] && (lm[i].visibility ?? 1) > 0.3);
+    const eyes = [2, 5].filter((i) => lm[i] && (lm[i].visibility ?? 1) > 0.3);
+    const ref = ears.length ? ears : eyes;
+    if (!ref.length) return this.result('请让脸进入画面', false, null);
+    const refY = ref.reduce((a, i) => a + lm[i].y, 0) / ref.length;
+    let scale = ears.length === 2 ? dist(lm[L.lEar], lm[L.rEar]) : 0;
+    if (!scale && vis(lm, L.lShoulder, L.rShoulder)) scale = dist(lm[L.lShoulder], lm[L.rShoulder]) * 0.5;
+    if (!scale) scale = 0.08;
+    const d = this.d.push((lm[L.nose].y - refY) / scale); // 抬头变小，低头变大
 
-    if (this.base == null) {
-      this.samples.push(d);
-      if (this.samples.length < 15) return this.result('先平视前方，别动…');
-      this.samples.sort((a, b) => a - b);
-      this.base = this.samples[7];
-    }
-    let pos = 'mid';
-    if (d < this.base - 0.12) pos = 'up';
-    else if (d > this.base + 0.15) pos = 'down';
+    this.hist.push(d); if (this.hist.length > 150) this.hist.shift();
+    if (this.hist.length < 10) return this.result('先平视前方…', false, 0);
+    const sorted = [...this.hist].sort((a, b) => a - b);
+    const med = sorted[sorted.length >> 1];
+    const T = 0.15, back = 0.07;
+    if (this.pos === 0) { if (d < med - T) this.pos = -1; else if (d > med + T) this.pos = 1; }
+    else if (this.pos === -1) { if (d > med + T) this.pos = 1; else if (d > med - back) this.pos = 0; }
+    else { if (d < med - T) this.pos = -1; else if (d < med + back) this.pos = 0; }
+
     let rep = false;
-    if (pos !== 'mid' && pos !== this.pos) {
-      this.seen.add(pos);
+    if (this.pos !== 0 && this.pos !== this.lastPos) {
+      this.lastPos = this.pos; this.seen.add(this.pos);
       if (this.seen.size === 2) { this.count++; this.seen.clear(); rep = true; }
     }
-    if (pos !== 'mid' || d > this.base - 0.05 && d < this.base + 0.07) this.pos = pos;
-    const hint = rep ? '很好！' : this.seen.has('up') ? '慢慢低头' : this.seen.has('down') ? '慢慢抬头' : '抬头看天花板，再低头';
-    return this.result(hint, rep);
+    const hint = rep ? '很好！' : this.lastPos === -1 ? '慢慢低头' : this.lastPos === 1 ? '慢慢抬头' : '双手扶住后脖颈，抬头看天花板';
+    return this.result(hint, rep, this.pos);
   }
-  result(hint, rep = false) {
-    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep };
+  result(hint, rep, pos) {
+    const meter = pos == null ? '' :
+      `<span class="${pos === -1 ? 'on' : ''}">▲ 抬头</span><span class="${pos === 0 ? 'on' : ''}">平视</span><span class="${pos === 1 ? 'on' : ''}">▼ 低头</span>`;
+    return { done: this.count >= this.target, progress: this.count, total: this.target, hint, rep, meter };
   }
 }
 
